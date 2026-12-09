@@ -3,7 +3,7 @@
  * @brief   System & Hardware Configuration for External AED Shock Unit (Zephyr RTOS)
  * @version 3.0.0
  * @note    Protocol: BLE PERIPHERAL
- *          AED advertises as "AED_001". The mobile App (central) connects directly,
+ *          AED advertises as "AED_002". The mobile App (central) connects directly,
  *          pairs with a passkey and controls the AED with short commands
  *          (C ?  P0 P1  S0 S1). The AED notifies power / shock events to the App.
  *          The Manikin is a separate device, also connected to the App.
@@ -24,7 +24,7 @@
  * AED advertises under this name. App scans and assigns one AED to one Manikin.
  * Manikin then connects to this AED as Central. App never connects to AED.
  * ============================================================================= */
-#define AED_BLE_DEVICE_NAME      "AED_001"          /* Matches CONFIG_BT_DEVICE_NAME in prj.conf */
+#define AED_BLE_DEVICE_NAME      "AED_002"          /* Matches CONFIG_BT_DEVICE_NAME in prj.conf */
 #define AED_BLE_MFG_COMPANY_ID   0xC9C4             /* SMARTS manufacturer ID (little-endian) */
 
 /* Manufacturer data state codes embedded in advertisement */
@@ -40,7 +40,7 @@
  * Red: GPIO 3 | Green: GPIO 4 | Blue: GPIO 5 | Sync: GPIO 7 | Shock: GPIO 9
  * ============================================================================= */
 #define HAL_PIN_SHOCK_BUTTON     9   /* Active-LOW Shock Button (Onboard BOOT or External) */
-#define HAL_PIN_POWER_BUTTON     6   /* GPIO 6 logic monitor pin (Passive monitor: reports events, does not reset state) */
+#define HAL_PIN_POWER_BUTTON     6   /* Optional GPIO 6 logic power pin (if not using Option 1) */
 #define HAL_PIN_STATUS_LED       8   /* Active-LOW Status LED (Onboard Blue LED) */
 #define HAL_PIN_SYNC_OUT         7   /* Hardware Trigger Pulse Line to Manikin (1ms sync) */
 

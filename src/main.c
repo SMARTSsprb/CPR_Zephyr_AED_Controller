@@ -5,7 +5,7 @@
  *
  * The mobile App is the BLE central and connects directly to this AED.
  *
- * App commands (NUS RX):   C or ?  |  P0 P1  |  S0 S1
+ * App commands (NUS RX):   C or ?  |  P0 P1  |  S0 S1  |  S2 (shock delivered)
  * AED events   (NUS TX):   power 0/1/2   shock 0/1/2/3   (only on change)
  *
  *   power: 0 button off | 1 waiting for press | 2 power on
@@ -16,8 +16,8 @@
  *   App P1            -> power 1   (power button enabled, nothing else happens)
  *   user presses power-> power 2   LED solid yellow
  *   App checks pads (Manikin), sends S1 -> shock 1 (shock button enabled)
- *   user presses shock-> shock 2   LED yellow 5 s -> red strobe 5 s (+ sync pulse)
- *   sequence done     -> shock 3   LED green
+ *   user presses shock-> shock 2   LED red blinking (App says "Do not touch the patient") until the App sends S2 (+ sync pulse)
+ *   App sends S2      -> shock 3   LED green (App says "Start CPR") for 5 s, then off
  *   App sends P0      -> power 0, shock 0, LED off
  *   App link lost     -> power 0, shock 0 (fail-safe)
  *
@@ -44,6 +44,7 @@ enum aed_event {
     EV_P1,
     EV_S0,
     EV_S1,
+    EV_S2,
     EV_ANNOUNCE,
     EV_LINK_UP,
     EV_LINK_DOWN,
@@ -68,7 +69,10 @@ static uint8_t s_power = AED_POWER_OFF;
 static uint8_t s_shock = AED_SHOCK_OFF;
 
 static struct k_work_delayable s_shock_seq_work;
-static uint8_t s_shock_stage = 0;  /* 0 idle, 1 yellow (5 s), 2 red strobe (5 s) */
+static uint8_t s_shock_stage = 0;  /* 0 idle, 1 red blinking (until App S2), 2 green (5 s) */
+
+#define SHOCK_RED_FALLBACK_MS   15000   /* App never sent S2: finish anyway */
+#define SHOCK_GREEN_MS          5000    /* green ("Start CPR") after the shock is delivered, then off */
 
 static void publish_power(bool force)
 {
@@ -96,7 +100,8 @@ static void apply_led(void)
     } else if (s_shock == AED_SHOCK_IN_PROGRESS) {
         /* sequence owns the LED */
     } else if (s_shock == AED_SHOCK_DELIVERED) {
-        aed_led_set_mode(AED_LED_MODE_PEER_ACTIVE);            /* solid green */
+        aed_led_set_mode(s_shock_stage == 2 ? AED_LED_MODE_PEER_ACTIVE   /* green 5 s */
+                                            : AED_LED_MODE_OFF);
     } else if (s_power == AED_POWER_ON) {
         aed_led_set_mode(AED_LED_MODE_POWER_READY);            /* solid yellow */
     } else {
@@ -123,16 +128,28 @@ static void all_off(bool publish)
     apply_led();
 }
 
-/* --- Shock sequence: yellow 5 s -> red strobe 5 s -> green (delivered) ---- */
+/* --- Shock sequence: red blinking until the App sends S2 -> green 5 s -> off - */
 static void start_shock_sequence(void)
 {
     s_shock       = AED_SHOCK_IN_PROGRESS;
     s_shock_stage = 1;
     publish_shock(false);
 
-    LOG_INF(">>> [SHOCK 1/2] YELLOW 5 s <<<");
-    aed_led_set_mode(AED_LED_MODE_SHOCK_INSTRUCTION);
-    k_work_reschedule(&s_shock_seq_work, K_MSEC(TIMING_SHOCK_INSTRUCTION_MS));
+    LOG_INF(">>> SHOCK: RED STROBE until App S2, sync pulse on GPIO 7 <<<");
+    aed_led_set_mode(AED_LED_MODE_SHOCK_GIVING);
+    aed_button_fire_sync_pulse(TIMING_SYNC_PULSE_MS * 1000U);
+    k_work_reschedule(&s_shock_seq_work, K_MSEC(SHOCK_RED_FALLBACK_MS));
+}
+
+/* Shock delivered (App S2, or fallback timeout): green 5 s, then LED off */
+static void finish_shock(void)
+{
+    s_shock       = AED_SHOCK_DELIVERED;
+    s_shock_stage = 2;
+    LOG_INF(">>> SHOCK DELIVERED - green 5 s <<<");
+    aed_led_set_mode(AED_LED_MODE_PEER_ACTIVE);
+    publish_shock(false);
+    k_work_reschedule(&s_shock_seq_work, K_MSEC(SHOCK_GREEN_MS));
 }
 
 static void shock_sequence_work_handler(struct k_work *work)
@@ -140,17 +157,10 @@ static void shock_sequence_work_handler(struct k_work *work)
     ARG_UNUSED(work);
 
     if (s_shock_stage == 1) {
-        s_shock_stage = 2;
-        LOG_INF(">>> [SHOCK 2/2] RED STROBE 5 s, sync pulse on GPIO 7 <<<");
-        aed_led_set_mode(AED_LED_MODE_SHOCK_GIVING);
-        aed_button_fire_sync_pulse(TIMING_SYNC_PULSE_MS * 1000U);
-        k_work_reschedule(&s_shock_seq_work, K_MSEC(TIMING_SHOCK_GIVING_MS));
+        finish_shock();                 /* App never confirmed */
     } else if (s_shock_stage == 2) {
         s_shock_stage = 0;
-        s_shock       = AED_SHOCK_DELIVERED;
-        LOG_INF(">>> SHOCK DELIVERED - waiting for App P0 <<<");
-        aed_led_set_mode(AED_LED_MODE_SHOCK_OFF_LATCH);        /* green */
-        publish_shock(false);
+        apply_led();                    /* delivered, green window over: off */
     }
 }
 
@@ -177,9 +187,9 @@ static void handle_event(uint8_t ev)
         aed_ble_send_announce();
         break;
 
-    case EV_P1:                         /* App turns power ON directly (Option 2) */
-        if (s_power != AED_POWER_ON) {
-            s_power = AED_POWER_ON;
+    case EV_P1:                         /* enable power button */
+        if (s_power == AED_POWER_OFF) {
+            s_power = AED_POWER_WAIT_PRESS;
             apply_led();
         }
         publish_power(true);
@@ -199,6 +209,14 @@ static void handle_event(uint8_t ev)
         publish_shock(true);
         break;
 
+    case EV_S2:                         /* App: shock delivered */
+        if (s_shock == AED_SHOCK_IN_PROGRESS) {
+            finish_shock();
+        } else {
+            LOG_WRN("S2 ignored (shock=%u)", s_shock);
+        }
+        break;
+
     case EV_S0:                         /* disable shock button */
         if (s_shock == AED_SHOCK_WAIT_PRESS) {
             s_shock = AED_SHOCK_OFF;
@@ -209,9 +227,23 @@ static void handle_event(uint8_t ev)
         publish_shock(true);
         break;
 
-    case EV_PWR_PRESS:                  /* GPIO 6 triggered: Monitor Only (inform, do not reset) */
-        LOG_INF("GPIO 6 triggered [MONITOR EVENT] - state retained (power=%u shock=%u)", s_power, s_shock);
-        aed_ble_send_event(PTYPE_AED_TRIGGER, 1);
+    case EV_PWR_PRESS:                  /* user presses the power button */
+        LOG_INF("Power button press seen (power=%u shock=%u, App %s)", s_power, s_shock,
+                aed_ble_is_connected() ? "connected" : "NOT connected");
+        if (!aed_ble_is_connected()) {
+            break;
+        }
+        if (s_power == AED_POWER_WAIT_PRESS) {
+            s_power = AED_POWER_ON;
+            LOG_INF("Power button pressed: power ON (yellow)");
+            apply_led();
+            publish_power(false);
+        } else if (s_power == AED_POWER_ON && s_shock != AED_SHOCK_IN_PROGRESS) {
+            LOG_INF("Power button pressed: power OFF");
+            all_off(true);
+        } else {
+            LOG_INF("Power button ignored (power=%u shock=%u)", s_power, s_shock);
+        }
         break;
 
     case EV_SHOCK_PRESS:                /* user presses the shock button */
@@ -251,6 +283,7 @@ static void on_app_command(aed_cmd_t cmd)
     case AED_CMD_P1:       post_event(EV_P1);       break;
     case AED_CMD_S0:       post_event(EV_S0);       break;
     case AED_CMD_S1:       post_event(EV_S1);       break;
+    case AED_CMD_S2:       post_event(EV_S2);       break;
     default: break;
     }
 }

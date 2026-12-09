@@ -33,6 +33,7 @@ typedef enum {
     AED_CMD_P1,             /* power button enable  */
     AED_CMD_S0,             /* shock button disable */
     AED_CMD_S1,             /* shock button enable  */
+    AED_CMD_S2,             /* App: shock delivered (ends the red strobe, green 2 s) */
 } aed_cmd_t;
 
 /** Called (BLE thread) for every valid command written by the App */

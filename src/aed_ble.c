@@ -6,16 +6,16 @@
  * ROLE: BLE PERIPHERAL. The mobile App connects directly to the AED.
  *
  * Flow:
- *   1. AED boots -> advertises as "AED_001" (connectable)
- *   2. App connects, pairs (passkey, LE Secure Connections), bonds
+ *   1. AED boots -> advertises as "AED_002" (connectable)
+ *   2. App connects, pairs (Just Works, LE Secure Connections), bonds
  *   3. App enables NUS TX notify -> AED sends current power / shock values
  *   4. App writes commands to NUS RX:  C ?  P0 P1  S0 S1
  *   5. AED notifies events (power, shock) only when a value changes
  *
  * SECURITY:
  *   - LE Secure Connections only (CONFIG_BT_SMP_SC_ONLY)
- *   - Fixed per-unit passkey (AED_BLE_PASSKEY in aed_config.h) -> MITM-protected
- *   - All GATT attributes need an authenticated + encrypted link (PERM_*_AUTHEN)
+ *   - Just Works pairing: no passkey, no MITM protection (training device)
+ *   - All GATT attributes need an encrypted link (PERM_*_ENCRYPT)
  *   - Bond stored in flash (CONFIG_BT_SETTINGS)
  */
 
@@ -139,6 +139,8 @@ static ssize_t on_nus_rx_write(struct bt_conn *conn,
         out = AED_CMD_S0;
     } else if (c == 'S' && arg == '1') {
         out = AED_CMD_S1;
+    } else if (c == 'S' && arg == '2') {
+        out = AED_CMD_S2;
     } else {
         LOG_WRN("[RX BLOCKED] Unknown command from App (len %u, first byte 0x%02x)", len, (uint8_t)cmd[0]);
         return len;
@@ -151,25 +153,25 @@ static ssize_t on_nus_rx_write(struct bt_conn *conn,
     return len;
 }
 
-/* --- GATT Service (all attributes need authenticated + encrypted link) ---- */
+/* --- GATT Service (all attributes need an encrypted link) ---- */
 BT_GATT_SERVICE_DEFINE(aed_nus_svc,
     BT_GATT_PRIMARY_SERVICE(&nus_uuid),
 
     /* attrs[1], attrs[2]: NUS RX - App writes commands here */
     BT_GATT_CHARACTERISTIC(&nus_rx_uuid.uuid,
                            BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                           BT_GATT_PERM_WRITE_AUTHEN,
+                           BT_GATT_PERM_WRITE,
                            NULL, on_nus_rx_write, NULL),
 
     /* attrs[3], attrs[4]: NUS TX - AED notifies events here */
     BT_GATT_CHARACTERISTIC(&nus_tx_uuid.uuid,
                            BT_GATT_CHRC_NOTIFY | BT_GATT_CHRC_READ,
-                           BT_GATT_PERM_READ_AUTHEN,
+                           BT_GATT_PERM_READ,
                            on_nus_tx_read, NULL, NULL),
 
     /* attrs[5]: CCC */
     BT_GATT_CCC(on_nus_tx_ccc_changed,
-                BT_GATT_PERM_READ_AUTHEN | BT_GATT_PERM_WRITE_AUTHEN),
+                BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 );
 
 #define NUS_TX_ATTR_INDEX 4
@@ -237,7 +239,7 @@ int aed_ble_send_announce(void)
     p.id         = (uint16_t)atomic_inc(&s_packet_counter);
     p.battery    = -1;   /* AED has no battery measurement */
     memcpy(p.deviceID, s_device_id, sizeof(p.deviceID));
-    /* AED_BLE_DEVICE_NAME is "AED_001": send the unit id part "001" */
+    /* AED_BLE_DEVICE_NAME is "AED_002": send the unit id part "002" */
     memcpy(p.name, AED_BLE_DEVICE_NAME + 4, 3);
     p.name[3]    = '\0';
     p.deviceType = AED_DEVICE_TYPE;
@@ -294,11 +296,10 @@ static void on_connected(struct bt_conn *conn, uint8_t err)
     s_mfg_data[2] = AED_BLE_STATE_CONNECTED;
     LOG_INF(">>> [AED BLE] App connected");
 
-    /* Ask the App to secure the link (passkey pairing / encryption) */
-    int sec = bt_conn_set_security(conn, BT_SECURITY_L4);
-    if (sec) {
-        LOG_WRN("[AED BLE] bt_conn_set_security failed (err %d)", sec);
-    }
+    /* No security request here: the App finishes service discovery first and
+     * pairs when it touches an encrypted characteristic (the GATT
+     * permissions below are PERM_*_ENCRYPT). Requesting security at connect
+     * time makes Windows / phones fail discovery ("Unreachable"). */
 
     if (s_link_cb) {
         s_link_cb(true);
@@ -339,35 +340,63 @@ BT_CONN_CB_DEFINE(aed_conn_callbacks) = {
     .recycled     = on_recycled,
 };
 
-/* --- Pairing (fixed passkey, App enters it) ------------------------------- */
-static void auth_passkey_display(struct bt_conn *conn, unsigned int passkey)
-{
-    ARG_UNUSED(conn);
-    ARG_UNUSED(passkey);
-    /* Passkey is fixed (AED_BLE_PASSKEY) and printed on the unit label */
-    LOG_INF("[AED BLE] Pairing: App must enter the unit passkey");
-}
-
+/* --- Pairing (Just Works, no passkey) ------------------------------------- */
 static void auth_cancel(struct bt_conn *conn)
 {
     ARG_UNUSED(conn);
     LOG_WRN("[AED BLE] Pairing cancelled");
 }
 
-#if defined(CONFIG_BT_APP_PASSKEY)
-static uint32_t auth_app_passkey(struct bt_conn *conn)
+#if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
+/* A host that already has a bond here and asks to pair AGAIN has lost its key
+ * (the App / PC did "Remove device"). Zephyr 4.5+ then rejects the new pairing
+ * because of the old keys. Delete our old bond (this drops the link) so the
+ * host's next attempt pairs like a first-time pairing. */
+static struct k_work s_unpair_work;
+static bt_addr_le_t  s_unpair_addr;
+
+static void unpair_work_handler(struct k_work *work)
 {
-    ARG_UNUSED(conn);
-    return (uint32_t)AED_BLE_PASSKEY;
+    ARG_UNUSED(work);
+    int err = bt_unpair(BT_ID_DEFAULT, &s_unpair_addr);
+    LOG_INF("[AED BLE] Old bond removed (err %d): host must pair again", err);
+}
+
+struct bond_ctx {
+    const bt_addr_le_t *dst;
+    bool found;
+};
+
+static void find_bond(const struct bt_bond_info *info, void *user_data)
+{
+    struct bond_ctx *ctx = user_data;
+    if (bt_addr_le_eq(&info->addr, ctx->dst)) {
+        ctx->found = true;
+    }
+}
+
+static enum bt_security_err auth_pairing_accept(struct bt_conn *conn,
+                                                const struct bt_conn_pairing_feat *const feat)
+{
+    ARG_UNUSED(feat);
+    struct bond_ctx ctx = { .dst = bt_conn_get_dst(conn), .found = false };
+
+    bt_foreach_bond(BT_ID_DEFAULT, find_bond, &ctx);
+    if (ctx.found) {
+        s_unpair_addr = *ctx.dst;
+        k_work_submit(&s_unpair_work);
+        LOG_WRN("[AED BLE] Pairing request from an already bonded host: clearing old bond");
+        return BT_SECURITY_ERR_PAIR_NOT_ALLOWED;
+    }
+    return BT_SECURITY_ERR_SUCCESS;
 }
 #endif
 
 static struct bt_conn_auth_cb s_auth_cb = {
-    .passkey_display = auth_passkey_display,
-#if defined(CONFIG_BT_APP_PASSKEY)
-    .app_passkey     = auth_app_passkey,
+#if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
+    .pairing_accept = auth_pairing_accept,
 #endif
-    .cancel          = auth_cancel,
+    .cancel = auth_cancel,
 };
 
 static void pairing_complete(struct bt_conn *conn, bool bonded)
@@ -397,6 +426,9 @@ int aed_ble_init(aed_ble_cmd_cb_t cmd_cb,
     s_notify_cb = notify_cb;
 
     k_work_init_delayable(&s_adv_restart_work, adv_restart_work_handler);
+#if defined(CONFIG_BT_SMP_APP_PAIRING_ACCEPT)
+    k_work_init(&s_unpair_work, unpair_work_handler);
+#endif
 
     int err = bt_conn_auth_cb_register(&s_auth_cb);
     if (err) {
