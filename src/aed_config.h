@@ -93,3 +93,4 @@ typedef enum {
     AED_STATE_ARMED    = 1,   /* Armed / Alert Stage (Mode 03) */
     AED_STATE_SHOCK    = 2    /* Delivering Shock (Mode 04) */
 } aed_state_t;
+ 

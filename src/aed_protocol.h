@@ -20,6 +20,7 @@
 #define PTYPE_ANNOUNCE       0x01
 #define PTYPE_AED_POWER      0x09
 #define PTYPE_AED_SHOCK      0x0A
+#define PTYPE_OTA            0x0B
 
 #define AED_DEVICE_TYPE      2      /* 1 = Manikin, 2 = AED */
 

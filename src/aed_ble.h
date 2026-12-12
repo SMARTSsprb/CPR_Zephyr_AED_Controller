@@ -11,6 +11,7 @@
  *     C or ?   announce request
  *     P0 / P1  power button disable / enable
  *     S0 / S1  shock button disable / enable
+ *     O1       enter MCUboot OTA loader mode
  *
  *   AED -> App events (NUS TX notify): see aed_protocol.h
  *
@@ -34,6 +35,7 @@ typedef enum {
     AED_CMD_S0,             /* shock button disable */
     AED_CMD_S1,             /* shock button enable  */
     AED_CMD_S2,             /* App: shock delivered (ends the red strobe, green 2 s) */
+    AED_CMD_OTA,            /* 'O1': enter MCUboot OTA loader mode */
 } aed_cmd_t;
 
 /** Called (BLE thread) for every valid command written by the App */

@@ -58,6 +58,7 @@ Rules:
 | **`P0`** / **`P1`** | Power button disable / enable |
 | **`S0`** / **`S1`** | Shock button disable / enable |
 | **`S2`** | Shock delivered (only while `shock = 2`): ends the red blinking, green 5 s |
+| **`O1`** | Enter OTA mode: stops LEDs/buttons, replies with `0x0B` (`1`), sets bootloader boot mode, reboots into slot1 OTA loader |
 
 Unknown commands are ignored.
 
@@ -71,6 +72,7 @@ Events are sent **only when a value changes**. When the App enables notify, both
 | :---: | :--- | :--- |
 | `0x09` | power | `0` button off, `1` waiting for press, `2` power on |
 | `0x0A` | shock | `0` button off, `1` waiting for press, `2` in progress, `3` delivered |
+| `0x0B` | ota | `1` acknowledges `O1` before rebooting into OTA loader |
 | `0x01` | announce (20 bytes) | reply to `C` / `?`: deviceID, name `001`, device type `2` (AED), battery `-1` (not measured) |
 
 Packet layout (same as the Manikin): `C9 C2 | ver 06 | type | timestamp (4) | id (2) | value | deviceID (3) | XOR checksum`.

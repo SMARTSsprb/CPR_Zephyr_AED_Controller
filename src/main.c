@@ -27,6 +27,10 @@
 
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/reboot.h>
+#ifdef CONFIG_RETENTION_BOOT_MODE
+#include <zephyr/retention/bootmode.h>
+#endif
 
 #include "aed_config.h"
 #include "aed_protocol.h"
@@ -49,6 +53,7 @@ enum aed_event {
     EV_LINK_UP,
     EV_LINK_DOWN,
     EV_NOTIFY_ON,
+    EV_OTA,
 };
 
 K_MSGQ_DEFINE(s_evq, sizeof(uint8_t), 16, 1);
@@ -255,6 +260,21 @@ static void handle_event(uint8_t ev)
         }
         break;
 
+    case EV_OTA: {
+        LOG_INF("O1 received: stopping AED outputs and entering OTA mode");
+        all_off(false);
+        aed_ble_send_event(PTYPE_OTA, 1);
+#ifdef CONFIG_RETENTION_BOOT_MODE
+        int rc = bootmode_set(BOOT_MODE_TYPE_BOOTLOADER);
+        if (rc != 0) {
+            LOG_ERR("bootmode_set(BOOTLOADER) failed: %d", rc);
+        }
+#endif
+        k_msleep(150);
+        sys_reboot(SYS_REBOOT_COLD);
+        break;
+    }
+
     default:
         break;
     }
@@ -284,6 +304,7 @@ static void on_app_command(aed_cmd_t cmd)
     case AED_CMD_S0:       post_event(EV_S0);       break;
     case AED_CMD_S1:       post_event(EV_S1);       break;
     case AED_CMD_S2:       post_event(EV_S2);       break;
+    case AED_CMD_OTA:      post_event(EV_OTA);      break;
     default: break;
     }
 }

@@ -141,6 +141,8 @@ static ssize_t on_nus_rx_write(struct bt_conn *conn,
         out = AED_CMD_S1;
     } else if (c == 'S' && arg == '2') {
         out = AED_CMD_S2;
+    } else if (c == 'O' && arg == '1') {
+        out = AED_CMD_OTA;
     } else {
         LOG_WRN("[RX BLOCKED] Unknown command from App (len %u, first byte 0x%02x)", len, (uint8_t)cmd[0]);
         return len;
